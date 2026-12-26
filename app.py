@@ -31,19 +31,32 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("main_room_bot")
 
-CHANNEL_ACCESS_TOKEN = os.getenv("LINE_CHANNEL_ACCESS_TOKEN")
-CHANNEL_SECRET = os.getenv("LINE_CHANNEL_SECRET")
+CHANNEL_ACCESS_TOKEN = (
+    os.getenv("MAIN_LINE_CHANNEL_ACCESS_TOKEN")
+    or os.getenv("LINE_CHANNEL_ACCESS_TOKEN")
+)
+CHANNEL_SECRET = (
+    os.getenv("MAIN_LINE_CHANNEL_SECRET")
+    or os.getenv("LINE_CHANNEL_SECRET")
+)
 UPSTASH_REDIS_REST_URL = (os.getenv("UPSTASH_REDIS_REST_URL") or "").strip()
 UPSTASH_REDIS_REST_TOKEN = (os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip()
 
 ADMIN_USER_IDS = {
     uid.strip()
-    for uid in (os.getenv("ADMIN_USER_IDS") or "").split(",")
+    for uid in (
+        os.getenv("MAIN_ADMIN_USER_IDS")
+        or os.getenv("ADMIN_USER_IDS")
+        or ""
+    ).split(",")
     if uid.strip()
 }
 
 if not CHANNEL_ACCESS_TOKEN or not CHANNEL_SECRET:
-    raise ValueError("LINE_CHANNEL_ACCESS_TOKEN과 LINE_CHANNEL_SECRET 환경 변수를 설정해주세요.")
+    raise ValueError(
+        "본방 봇용 MAIN_LINE_CHANNEL_ACCESS_TOKEN(또는 LINE_CHANNEL_ACCESS_TOKEN)과 "
+        "MAIN_LINE_CHANNEL_SECRET(또는 LINE_CHANNEL_SECRET) 환경 변수를 설정해주세요."
+    )
 
 app = Flask(__name__)
 configuration = Configuration(access_token=CHANNEL_ACCESS_TOKEN)
@@ -59,6 +72,7 @@ redis_client = None
 if UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN:
     try:
         from upstash_redis import Redis
+
         redis_client = Redis(url=UPSTASH_REDIS_REST_URL, token=UPSTASH_REDIS_REST_TOKEN)
         logger.info("[STORAGE] Upstash Redis connected for madi counts")
     except Exception as e:
@@ -67,7 +81,7 @@ if UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN:
 WELCOME_IMAGE_URL = "https://i.postimg.cc/ZRrZHnXK/645409447115751789.jpg"
 
 WELCOME_MESSAGE = (
-"환영합니다, 신입분들은 필독 해주세요.\n\n"
+    "환영합니다, 신입분들은 필독 해주세요.\n\n"
     "★ 공지 • 규칙 숙지\n"
     "★ 자소서 작성\n"
     "★ 환찌 • 츄\n\n"
@@ -77,12 +91,12 @@ WELCOME_MESSAGE = (
     "*입장 후 30분안에 해주셔야 됩니다.*"
 )
 
+ADMIN_ONLY_MESSAGE = "⛔ 관리자만 사용 가능합니다."
 MY_RANKING_TRIGGERS = {"/내랭킹", "내랭킹"}
 ALL_RANKING_TRIGGERS = {"/전체랭킹", "전체랭킹", "랭킹", "/랭킹", "마딧수랭킹", "/마딧수랭킹"}
 RESET_TRIGGERS = {"/멤버초기화", "/초기화", "/랭킹초기화"}
 MY_ID_TRIGGERS = {"/내아이디", "내아이디"}
 
-# 성의 없는 표현(자음/모음/단순 반복/추임새 위주) 판별 패턴
 LOW_EFFORT_EXACT = {
     "ㅇㅇ", "ㅇㅋ", "ㄴㄴ", "ㄱㄱ", "ㅂㅂ", "ㅎㅇ", "ㅈㅅ", "ㅅㄱ", "ㅊㅋ", "ㅇㅈ",
     "ㅋ", "ㅎ", "ㅠ", "ㅜ", "응", "어", "음", "흠", "네", "예", "오", "아", "헐", "크크", "하하",
@@ -118,7 +132,6 @@ def load_madi_store() -> dict:
         with open(MADI_STORE_PATH, "r", encoding="utf-8") as f:
             payload = json.load(f)
             if isinstance(payload, dict):
-                # 날짜가 다르면 자정이 지난 것으로 보고 자동 초기화
                 if payload.get("date") != today:
                     return {}
                 rooms = payload.get("rooms")
@@ -133,7 +146,6 @@ def save_madi_store(store: dict):
 
     if redis_client is not None:
         try:
-            # 3일(259200초) 뒤 자동 만료시켜 Redis 용량 절약
             redis_client.set(
                 get_redis_madi_key(today),
                 json.dumps(store, ensure_ascii=False),
@@ -192,9 +204,6 @@ def is_admin(user_id: str | None) -> bool:
 
 
 def is_low_effort_text(text: str) -> bool:
-    """
-    'ㅋㅋㅋ', 'ㅎㅎㅎ', 'ㅠㅠ', 자음/모음 나열, 동일 문자 반복 등 성의 없는 글자 여부 판별
-    """
     compact = re.sub(r"\s+", "", text).strip()
     if not compact:
         return True
@@ -202,15 +211,12 @@ def is_low_effort_text(text: str) -> bool:
     if compact.lower() in LOW_EFFORT_EXACT:
         return True
 
-    # 한글 자음/모음만으로 구성된 경우 (예: ㅋㅋㅋ, ㅠㅠ, ㅇㅇㅇ)
     if re.fullmatch(r"[ㄱ-ㅎㅏ-ㅣ]+", compact):
         return True
 
-    # 동일 글자 2글자 이상 반복만 있는 경우 (예: ㅋㅋㅋ, ㅎㅎㅎ, ~~~, ... , aaa)
     if re.fullmatch(r"(.)\1{1,}", compact):
         return True
 
-    # 자음/모음 및 기호/구두점/이모티콘류만 있고 완성형 글자/영숫자가 없는 경우
     meaningful_chars = re.findall(r"[가-힣a-zA-Z0-9]", compact)
     if not meaningful_chars:
         return True
@@ -219,10 +225,6 @@ def is_low_effort_text(text: str) -> bool:
 
 
 def calculate_madi_from_text(text: str) -> int:
-    """
-    성의 없는 글자를 제외하고, 3글자 이상인 경우 3글자당 1마디로 계산.
-    예: '안녕하세요 김리아 입니다' -> 공백 제거 11글자 -> 3마디
-    """
     if is_low_effort_text(text):
         return 0
 
@@ -276,9 +278,6 @@ def remove_left_members(chat_id: str, user_ids: list[str]) -> list[str]:
 
 
 def reset_room_madi(chat_id: str) -> int:
-    """
-    현재 채팅방의 오늘 마딧수 및 멤버 목록을 초기화하고, 삭제된 인원 수를 반환
-    """
     removed_count = 0
     with madi_lock:
         latest = load_madi_store()
@@ -457,24 +456,23 @@ def handle_message(event):
             reply_text(event.reply_token, "user_id를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.")
         return
 
-    if text in ALL_RANKING_TRIGGERS:
-        # 1대1 대화에서는 누구나, 본방(그룹/다인실)에서는 관리자만 사용 가능
-        if not is_direct_chat and not admin_user:
-            return
-        reply_text(event.reply_token, format_all_ranking(chat_id))
-        return
-
+    # 본방·1대1 모두 일반 멤버도 내랭킹 조회 가능
     if text in MY_RANKING_TRIGGERS:
-        if not is_direct_chat and not admin_user:
-            return
         display_name = get_member_display_name(source, user_id)
         reply_text(event.reply_token, format_my_ranking(chat_id, user_id, display_name))
         return
 
+    # 본방에서는 관리자만 전체랭킹 조회 가능 (1대1 채팅은 누구나 가능)
+    if text in ALL_RANKING_TRIGGERS:
+        if not is_direct_chat and not admin_user:
+            reply_text(event.reply_token, ADMIN_ONLY_MESSAGE)
+            return
+        reply_text(event.reply_token, format_all_ranking(chat_id))
+        return
+
     if text in RESET_TRIGGERS:
         if not admin_user:
-            if is_direct_chat:
-                reply_text(event.reply_token, "⛔ 이 명령어는 관리자만 사용할 수 있습니다.")
+            reply_text(event.reply_token, ADMIN_ONLY_MESSAGE)
             return
         removed_count = reset_room_madi(chat_id)
         reply_text(
@@ -483,7 +481,6 @@ def handle_message(event):
         )
         return
 
-    # 본방(그룹/다인실)에서는 '/'로 시작하는 명령어 형태는 관리자가 아니면 응답/집계하지 않음
     if not is_direct_chat and text.startswith("/") and not admin_user:
         return
 
