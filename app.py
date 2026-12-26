@@ -97,11 +97,6 @@ ALL_RANKING_TRIGGERS = {"/전체랭킹", "전체랭킹", "랭킹", "/랭킹", "�
 RESET_TRIGGERS = {"/멤버초기화", "/초기화", "/랭킹초기화"}
 MY_ID_TRIGGERS = {"/내아이디", "내아이디"}
 
-LOW_EFFORT_EXACT = {
-    "ㅇㅇ", "ㅇㅋ", "ㄴㄴ", "ㄱㄱ", "ㅂㅂ", "ㅎㅇ", "ㅈㅅ", "ㅅㄱ", "ㅊㅋ", "ㅇㅈ",
-    "ㅋ", "ㅎ", "ㅠ", "ㅜ", "응", "어", "음", "흠", "네", "예", "오", "아", "헐", "크크", "하하",
-}
-
 
 def get_today_kst() -> str:
     return datetime.now(KST).strftime("%Y-%m-%d")
@@ -208,13 +203,7 @@ def is_low_effort_text(text: str) -> bool:
     if not compact:
         return True
 
-    if compact.lower() in LOW_EFFORT_EXACT:
-        return True
-
     if re.fullmatch(r"[ㄱ-ㅎㅏ-ㅣ]+", compact):
-        return True
-
-    if re.fullmatch(r"(.)\1{1,}", compact):
         return True
 
     meaningful_chars = re.findall(r"[가-힣a-zA-Z0-9]", compact)
@@ -225,14 +214,13 @@ def is_low_effort_text(text: str) -> bool:
 
 
 def calculate_madi_from_text(text: str) -> int:
+    """
+    완성형 글자가 포함되어 있으면 단답이나 길이에 관계없이 말풍선 1개당 1마디로 계산.
+    """
     if is_low_effort_text(text):
         return 0
 
-    compact = re.sub(r"\s+", "", text).strip()
-    if len(compact) < 3:
-        return 0
-
-    return len(compact) // 3
+    return 1
 
 
 def add_madi_count(chat_id: str, user_id: str, display_name: str, delta: int) -> int:
@@ -456,13 +444,11 @@ def handle_message(event):
             reply_text(event.reply_token, "user_id를 확인할 수 없습니다. 잠시 후 다시 시도해 주세요.")
         return
 
-    # 본방·1대1 모두 일반 멤버도 내랭킹 조회 가능
     if text in MY_RANKING_TRIGGERS:
         display_name = get_member_display_name(source, user_id)
         reply_text(event.reply_token, format_my_ranking(chat_id, user_id, display_name))
         return
 
-    # 본방에서는 관리자만 전체랭킹 조회 가능 (1대1 채팅은 누구나 가능)
     if text in ALL_RANKING_TRIGGERS:
         if not is_direct_chat and not admin_user:
             reply_text(event.reply_token, ADMIN_ONLY_MESSAGE)
