@@ -17,7 +17,6 @@ from linebot.v3.messaging import (
     MessagingApi,
     ReplyMessageRequest,
     TextMessage,
-    ImageMessage,
 )
 from linebot.v3.webhooks import (
     MemberJoinedEvent,
@@ -77,8 +76,6 @@ if UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN:
         logger.info("[STORAGE] Upstash Redis connected for madi counts")
     except Exception as e:
         logger.warning("[STORAGE] Redis init failed, falling back to /tmp JSON: %s", e)
-
-WELCOME_IMAGE_URL = "https://i.postimg.cc/ZRrZHnXK/645409447115751789.jpg"
 
 WELCOME_MESSAGE = (
     "환영합니다, 신입분들은 필독 해주세요.\n\n"
@@ -374,21 +371,7 @@ def reply_text(reply_token: str, text: str):
 
 
 def reply_welcome(reply_token: str):
-    messages = [
-        ImageMessage(
-            original_content_url=WELCOME_IMAGE_URL,
-            preview_image_url=WELCOME_IMAGE_URL,
-        ),
-        TextMessage(text=WELCOME_MESSAGE),
-    ]
-    with ApiClient(configuration) as api_client:
-        line_bot_api = MessagingApi(api_client)
-        line_bot_api.reply_message_with_http_info(
-            ReplyMessageRequest(
-                reply_token=reply_token,
-                messages=messages,
-            )
-        )
+    reply_text(reply_token, WELCOME_MESSAGE)
 
 
 @app.route("/", methods=["GET"])
