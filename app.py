@@ -15,6 +15,7 @@ from linebot.v3.messaging import (
     Configuration,
     ApiClient,
     MessagingApi,
+    PushMessageRequest,
     ReplyMessageRequest,
     TextMessage,
 )
@@ -50,6 +51,9 @@ ADMIN_USER_IDS = {
     ).split(",")
     if uid.strip()
 }
+
+# 불편신고 전담 관리자 1명 (LINE user_id)
+REPORT_ADMIN_USER_ID = (os.getenv("REPORT_ADMIN_USER_ID") or "").strip()
 
 if not CHANNEL_ACCESS_TOKEN or not CHANNEL_SECRET:
     raise ValueError(
@@ -93,10 +97,15 @@ MY_RANKING_TRIGGERS = {"/내랭킹", "내랭킹"}
 ALL_RANKING_TRIGGERS = {"/전체랭킹", "전체랭킹", "랭킹", "/랭킹", "마딧수랭킹", "/마딧수랭킹"}
 RESET_TRIGGERS = {"/멤버초기화", "/초기화", "/랭킹초기화"}
 MY_ID_TRIGGERS = {"/내아이디", "내아이디"}
+REPORT_PREFIXES = ("/불편신고", "불편신고", "/신고")
+
+
+def get_now_kst() -> datetime:
+    return datetime.now(KST)
 
 
 def get_today_kst() -> str:
-    return datetime.now(KST).strftime("%Y-%m-%d")
+    return get_now_kst().strftime("%Y-%m-%d")
 
 
 def get_redis_madi_key(date_str: str | None = None) -> str:
@@ -193,6 +202,20 @@ def is_admin(user_id: str | None) -> bool:
     if not user_id or not ADMIN_USER_IDS:
         return False
     return user_id in ADMIN_USER_IDS
+
+
+def parse_report_command(text: str) -> tuple[bool, str]:
+    """
+    불편신고 명령어 여부와 신고 본문을 분리합니다.
+    예: '/불편신고 내용' -> (True, '내용')
+        '/불편신고'      -> (True, '')
+    """
+    for prefix in REPORT_PREFIXES:
+        if text == prefix:
+            return True, ""
+        if text.startswith(prefix + " ") or text.startswith(prefix + "\n"):
+            return True, text[len(prefix):].strip()
+    return False, ""
 
 
 def is_low_effort_text(text: str) -> bool:
@@ -370,6 +393,26 @@ def reply_text(reply_token: str, text: str):
         )
 
 
+def send_anonymous_report(content: str):
+    """
+    신고자 정보 없이 접수 시각과 본문만 REPORT_ADMIN_USER_ID 1명에게 전송합니다.
+    """
+    timestamp = get_now_kst().strftime("%Y-%m-%d %H:%M:%S")
+    admin_message = (
+        "🚨 [익명 불편신고 접수]\n\n"
+        f"• 접수 시각: {timestamp}\n"
+        f"• 신고 내용:\n{content}"
+    )
+    with ApiClient(configuration) as api_client:
+        line_bot_api = MessagingApi(api_client)
+        line_bot_api.push_message_with_http_info(
+            PushMessageRequest(
+                to=REPORT_ADMIN_USER_ID,
+                messages=[TextMessage(text=admin_message)],
+            )
+        )
+
+
 def reply_welcome(reply_token: str):
     reply_text(reply_token, WELCOME_MESSAGE)
 
@@ -417,6 +460,42 @@ def handle_message(event):
     chat_id = get_chat_id(source)
     user_id = getattr(source, "user_id", None) or ""
     admin_user = is_admin(user_id)
+
+    # 1대1 대화 전용 완전 익명 불편신고
+    is_report_cmd, report_content = parse_report_command(text)
+    if is_report_cmd:
+        if not is_direct_chat:
+            return
+        if not report_content:
+            reply_text(
+                event.reply_token,
+                "🔒 익명 불편신고 안내\n\n"
+                "사용법: /불편신고 신고 내용\n"
+                "예: /불편신고 특정 멤버가 채팅방 규칙을 위반했습니다.\n\n"
+                "• 닉네임과 아이디는 관리자에게 전달되지 않습니다.",
+            )
+            return
+        if not REPORT_ADMIN_USER_ID:
+            logger.error("[REPORT] REPORT_ADMIN_USER_ID is not configured")
+            reply_text(
+                event.reply_token,
+                "⚠️ 현재 신고 담당 관리자 설정이 되어 있지 않습니다. 관리자에게 문의해 주세요.",
+            )
+            return
+        try:
+            send_anonymous_report(report_content)
+            logger.info("[REPORT] anonymous report delivered to report admin")
+            reply_text(
+                event.reply_token,
+                "✅ 익명 불편신고가 담당 관리자에게 전달되었습니다.\n신고자의 닉네임 및 계정 정보는 남지 않습니다.",
+            )
+        except Exception as e:
+            logger.error("[REPORT] failed to deliver anonymous report: %s", e)
+            reply_text(
+                event.reply_token,
+                "⚠️ 신고 접수 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.",
+            )
+        return
 
     if text in MY_ID_TRIGGERS:
         if not is_direct_chat:
