@@ -56,6 +56,9 @@ ADMIN_USER_IDS = {
 # 불편신고 전담 관리자 1명 (LINE user_id)
 REPORT_ADMIN_USER_ID = (os.getenv("REPORT_ADMIN_USER_ID") or "").strip()
 
+# 매일 23시 59분 전체랭킹 자동 발송 전담 관리자 1명 (LINE user_id)
+DAILY_RANKING_ADMIN_USER_ID = (os.getenv("DAILY_RANKING_ADMIN_USER_ID") or "").strip()
+
 if not CHANNEL_ACCESS_TOKEN or not CHANNEL_SECRET:
     raise ValueError(
         "본방 봇용 MAIN_LINE_CHANNEL_ACCESS_TOKEN(또는 LINE_CHANNEL_ACCESS_TOKEN)과 "
@@ -454,28 +457,24 @@ def _mark_daily_report_sent(date_str: str):
 
 
 def send_daily_ranking_to_admins(date_str: str):
-    if not ADMIN_USER_IDS:
-        logger.warning("[SCHEDULER] ADMIN_USER_IDS is empty, skipping 23:59 ranking push")
+    if not DAILY_RANKING_ADMIN_USER_ID:
+        logger.warning("[SCHEDULER] DAILY_RANKING_ADMIN_USER_ID is empty, skipping 23:59 ranking push")
         return
 
     report_text = build_daily_ranking_report(date_str)
-    sent_count = 0
 
-    with ApiClient(configuration) as api_client:
-        line_bot_api = MessagingApi(api_client)
-        for admin_id in ADMIN_USER_IDS:
-            try:
-                line_bot_api.push_message_with_http_info(
-                    PushMessageRequest(
-                        to=admin_id,
-                        messages=[TextMessage(text=report_text)],
-                    )
+    try:
+        with ApiClient(configuration) as api_client:
+            line_bot_api = MessagingApi(api_client)
+            line_bot_api.push_message_with_http_info(
+                PushMessageRequest(
+                    to=DAILY_RANKING_ADMIN_USER_ID,
+                    messages=[TextMessage(text=report_text)],
                 )
-                sent_count += 1
-            except Exception as e:
-                logger.error("[SCHEDULER] failed to push daily ranking to %s: %s", admin_id, e)
-
-    logger.info("[SCHEDULER] daily 23:59 ranking sent date=%s admins=%d/%d", date_str, sent_count, len(ADMIN_USER_IDS))
+            )
+        logger.info("[SCHEDULER] daily 23:59 ranking sent date=%s to=%s", date_str, DAILY_RANKING_ADMIN_USER_ID)
+    except Exception as e:
+        logger.error("[SCHEDULER] failed to push daily ranking to %s: %s", DAILY_RANKING_ADMIN_USER_ID, e)
 
 
 def daily_ranking_scheduler_loop():
