@@ -2,8 +2,9 @@ import json
 import logging
 import os
 import re
+import time
 from datetime import datetime
-from threading import Lock
+from threading import Lock, Thread
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -69,7 +70,10 @@ KST = ZoneInfo("Asia/Seoul")
 
 MADI_STORE_PATH = "/tmp/madi_counts.json"
 REDIS_MADI_KEY_PREFIX = "velvet:main:madi_counts"
+REDIS_DAILY_SENT_KEY_PREFIX = "velvet:main:daily_ranking_sent"
 madi_lock = Lock()
+daily_scheduler_started = False
+last_daily_sent_date: str | None = None
 
 redis_client = None
 if UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN:
@@ -111,6 +115,11 @@ def get_today_kst() -> str:
 def get_redis_madi_key(date_str: str | None = None) -> str:
     target_date = date_str or get_today_kst()
     return f"{REDIS_MADI_KEY_PREFIX}:{target_date}"
+
+
+def get_redis_daily_sent_key(date_str: str | None = None) -> str:
+    target_date = date_str or get_today_kst()
+    return f"{REDIS_DAILY_SENT_KEY_PREFIX}:{target_date}"
 
 
 def load_madi_store() -> dict:
@@ -382,6 +391,117 @@ def format_all_ranking(chat_id: str) -> str:
     return "\n".join(lines)
 
 
+def build_daily_ranking_report(date_str: str) -> str:
+    with madi_lock:
+        latest = load_madi_store()
+        madi_store.clear()
+        madi_store.update(latest)
+        snapshot = dict(madi_store)
+
+    non_empty_rooms = [
+        (chat_id, room_data)
+        for chat_id, room_data in snapshot.items()
+        if isinstance(room_data, dict) and room_data
+    ]
+    if not non_empty_rooms:
+        return f"🕛 [{date_str} 23:59 마감]\n오늘 집계된 마딧수 기록이 없습니다."
+
+    sections = [f"🕛 [{date_str} 23:59 일일 전체 마딧수 랭킹 마감]"]
+    medals = ["🥇", "🥈", "🥉"]
+
+    for room_idx, (chat_id, room_data) in enumerate(non_empty_rooms, start=1):
+        sorted_entries = sorted(
+            room_data.items(),
+            key=lambda kv: int(kv[1].get("count", 0)),
+            reverse=True,
+        )
+        header = (
+            f"\n🏆 전체 마딧수 랭킹 ({len(sorted_entries)}명)"
+            if len(non_empty_rooms) == 1
+            else f"\n🏆 채팅방 {room_idx} ({chat_id[-6:]}) / {len(sorted_entries)}명"
+        )
+        lines = [header]
+        for idx, (_, item) in enumerate(sorted_entries):
+            prefix = medals[idx] if idx < len(medals) else f"{idx + 1}."
+            name = item.get("name", "멤버")
+            count = int(item.get("count", 0))
+            lines.append(f"{prefix} {name} — {count}마디")
+        sections.append("\n".join(lines))
+
+    return "\n".join(sections)
+
+
+def _is_daily_report_sent(date_str: str) -> bool:
+    if last_daily_sent_date == date_str:
+        return True
+    if redis_client is not None:
+        try:
+            if redis_client.get(get_redis_daily_sent_key(date_str)):
+                return True
+        except Exception as e:
+            logger.warning("[SCHEDULER] redis sent check failed: %s", e)
+    return False
+
+
+def _mark_daily_report_sent(date_str: str):
+    global last_daily_sent_date
+    last_daily_sent_date = date_str
+    if redis_client is not None:
+        try:
+            redis_client.set(get_redis_daily_sent_key(date_str), "1", ex=172800)
+        except Exception as e:
+            logger.warning("[SCHEDULER] redis sent mark failed: %s", e)
+
+
+def send_daily_ranking_to_admins(date_str: str):
+    if not ADMIN_USER_IDS:
+        logger.warning("[SCHEDULER] ADMIN_USER_IDS is empty, skipping 23:59 ranking push")
+        return
+
+    report_text = build_daily_ranking_report(date_str)
+    sent_count = 0
+
+    with ApiClient(configuration) as api_client:
+        line_bot_api = MessagingApi(api_client)
+        for admin_id in ADMIN_USER_IDS:
+            try:
+                line_bot_api.push_message_with_http_info(
+                    PushMessageRequest(
+                        to=admin_id,
+                        messages=[TextMessage(text=report_text)],
+                    )
+                )
+                sent_count += 1
+            except Exception as e:
+                logger.error("[SCHEDULER] failed to push daily ranking to %s: %s", admin_id, e)
+
+    logger.info("[SCHEDULER] daily 23:59 ranking sent date=%s admins=%d/%d", date_str, sent_count, len(ADMIN_USER_IDS))
+
+
+def daily_ranking_scheduler_loop():
+    logger.info("[SCHEDULER] daily 23:59 KST ranking scheduler started")
+    while True:
+        try:
+            now = get_now_kst()
+            today = now.strftime("%Y-%m-%d")
+            if now.hour == 23 and now.minute == 59:
+                if not _is_daily_report_sent(today):
+                    _mark_daily_report_sent(today)
+                    send_daily_ranking_to_admins(today)
+        except Exception as e:
+            logger.error("[SCHEDULER] loop error: %s", e)
+        time.sleep(20)
+
+
+def start_daily_ranking_scheduler():
+    global daily_scheduler_started
+    if daily_scheduler_started:
+        return
+    daily_scheduler_started = True
+    thread = Thread(target=daily_ranking_scheduler_loop, daemon=True)
+    thread.start()
+
+
 def reply_text(reply_token: str, text: str):
     with ApiClient(configuration) as api_client:
         line_bot_api = MessagingApi(api_client)
@@ -415,6 +535,9 @@ def send_anonymous_report(content: str):
 
 def reply_welcome(reply_token: str):
     reply_text(reply_token, WELCOME_MESSAGE)
+
+
+start_daily_ranking_scheduler()
 
 
 @app.route("/", methods=["GET"])
@@ -469,7 +592,7 @@ def handle_message(event):
         if not report_content:
             reply_text(
                 event.reply_token,
-                "🔒 익명 불편신고 안내\n\n"
+                "🔒 완전 익명 불편신고 안내\n\n"
                 "사용법: /불편신고 신고 내용\n"
                 "예: /불편신고 특정 멤버가 채팅방 규칙을 위반했습니다.\n\n"
                 "• 닉네임과 아이디는 관리자에게 전달되지 않습니다.",
